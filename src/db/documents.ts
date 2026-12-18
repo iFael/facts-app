@@ -19,7 +19,7 @@ function mapAttachment(input:unknown):Attachment{
 function mapEvidence(input:unknown,factIds?:string[]):Evidence{
  const row=evidenceRowSchema.parse(input),ids=factIds??row.fact_ids??[];
  return evidenceSchema.parse({
-  id:row.id,attachmentId:row.attachment_id,factIds:ids,source:row.source,createdAt:row.created_at,
+  id:row.id,attachmentId:row.attachment_id,factIds:ids,source:row.source,createdAt:new Date(row.created_at).toISOString(),
   ...(row.extracted_text===null?{}:{extractedText:row.extracted_text}),
   ...(row.interpretation===null?{}:{interpretation:evidenceInterpretationSchema.parse(row.interpretation)})
  });
