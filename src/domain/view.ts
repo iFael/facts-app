@@ -25,9 +25,19 @@ export function requestPaid(id:string,facts:readonly Fact[],relationships:readon
  return facts.filter(fact=>ids.has(fact.id)&&['expense','payment','transfer'].includes(fact.kind)).reduce((sum,fact)=>sum+amountOf(fact),0);
 }
 export function summarize(facts:readonly Fact[],relationships:readonly FactRelationship[],month:string){
- const rows=facts.filter(f=>!month||f.occurredAt.slice(0,7)<=month);
+ const rows=facts.filter(f=>!month||f.occurredAt.startsWith(month));
  const expenses=rows.filter(f=>f.kind==='expense'||f.kind==='payment').reduce((s,f)=>s+amountOf(f),0);
  const transfers=rows.filter(f=>f.kind==='transfer').reduce((s,f)=>s+amountOf(f),0);
  const pending=facts.filter(f=>f.kind==='request'&&requestPaid(f.id,facts,relationships)<f.amountCents).length;
  return {expenses,transfers,total:expenses+transfers,pending};
+}
+
+export function monthlyTotals(facts:readonly Fact[]){
+ const totals=new Map<string,number>();
+ for(const fact of facts){
+  if(fact.kind==='request'||fact.kind==='event')continue;
+  const month=fact.occurredAt.slice(0,7);
+  totals.set(month,(totals.get(month)??0)+fact.amountCents);
+ }
+ return [...totals.entries()].sort(([a],[b])=>b.localeCompare(a)).map(([month,total])=>({month,total}));
 }

@@ -19,7 +19,7 @@ function parseMonth(value:string){
 }
 
 function monthValue(year:number,month:number){return `${year}-${String(month+1).padStart(2,'0')}`;}
-function monthLabel(value:string){const parsed=parseMonth(value);return parsed?`${longMonths[parsed.month]} de ${parsed.year}`:'Selecionar período';}
+function monthLabel(value:string){const parsed=parseMonth(value);return parsed?`${longMonths[parsed.month]} de ${parsed.year}`:'Todo o histórico';}
 
 interface MonthPickerProps{value:string;onChange:(value:string)=>void;label?:string;minYear?:number;maxYear?:number;}
 

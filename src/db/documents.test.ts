@@ -20,7 +20,7 @@ describe('SupabaseDocumentsRepository',()=>{
     rpcName=name;rpcArgs=args;
     return {data:{
      attachment:{id:mutationId,name:'doc.txt',mime:'text/plain',size:5,sha256:'2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',created_at:stamp},
-     evidence:{id:mutationId,attachment_id:mutationId,source:'document',extracted_text:'hello',interpretation:null,created_at:stamp,fact_ids:[]}
+     evidence:{id:mutationId,attachment_id:mutationId,source:'document',extracted_text:'hello',interpretation:null,created_at:'2026-09-14T19:05:00-03:00',fact_ids:[]}
     },error:null};
    }
   } as unknown as SupabaseClient;
@@ -31,6 +31,7 @@ describe('SupabaseDocumentsRepository',()=>{
   expect(rpcName).toBe('facts_ingest_document');
   expect(rpcArgs).toMatchObject({p_mutation_id:mutationId,p_attachment_id:mutationId,p_evidence_id:mutationId,p_size:5,p_evidence_source:'document'});
   expect(result.evidence.attachmentId).toBe(result.attachment.id);
+  expect(result.evidence.createdAt).toBe(stamp);
  });
 
  it('trata retry de upload como sucesso somente quando o objeto existente tem os mesmos bytes',async()=>{

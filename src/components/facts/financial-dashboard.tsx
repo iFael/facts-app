@@ -5,9 +5,9 @@ import {ArrowDownLeft,ArrowUpRight,ChevronLeft,ChevronRight,CreditCard,House,Ref
 import {Button} from '@/components/ui/button';
 import {MonthPicker} from '@/components/facts/month-picker';
 import {supabase} from '@/lib/supabase/client';
-import {money} from '@/domain/view';
+import {money,today} from '@/domain/view';
 import {cardAppearance,type AccountInventory} from '@/bank/account-inventory';
-import {summarizeFinancialDashboard,type FinancialBankRow} from '@/bank/dashboard-data';
+import {bankMovementKind,summarizeFinancialDashboard,type FinancialBankRow} from '@/bank/dashboard-data';
 
 type Inventory={source:string;accounts:AccountInventory[]};
 const surface='rounded-2xl border border-border/70 bg-card text-card-foreground shadow-[0_10px_30px_-25px_rgba(0,0,0,.45)]';
@@ -44,7 +44,6 @@ export function FinancialDashboard({month,onMonthChange,userId,onNavigate}:{
  onNavigate?:(tab:'bank'|'statement')=>void;
 }){
  const [records,setRecords]=useState<FinancialBankRow[]>([]);
- const [totalRows,setTotalRows]=useState(0);
  const [pendingCount,setPendingCount]=useState<number|null>(null);
  const [cards,setCards]=useState<AccountInventory[]|null>(null);
  const [inventoryState,setInventoryState]=useState<'loading'|'ready'|'unavailable'>('loading');
@@ -53,31 +52,40 @@ export function FinancialDashboard({month,onMonthChange,userId,onNavigate}:{
  const [refreshId,setRefreshId]=useState(0);
  const [cardIndex,setCardIndex]=useState(0);
 
- const load=useCallback(async()=>{
-  setLoading(true);setError('');
-  const next=new Date(month+'-01T00:00:00Z');
-  next.setUTCMonth(next.getUTCMonth()+1);
-  const limit=next.toISOString().slice(0,10);
+ const load=useCallback(async(signal:AbortSignal)=>{
+  setLoading(true);setError('');setRecords([]);setPendingCount(null);
+  const through=today();
+  const next=month?new Date(month+'-01T00:00:00Z'):null;
+  if(next)next.setUTCMonth(next.getUTCMonth()+1);
+  const limit=next?.toISOString().slice(0,10);
   try{
-   const [tx,pending]=await Promise.all([
-    supabase.from('facts_bank_transactions')
-     .select('id,occurred_at,amount_cents,direction,tx_status,institution,description,category,foreign_charge',{count:'exact'})
-     .eq('owner_id',userId).eq('tx_status','POSTED')
-     .gte('occurred_at',month+'-01').lt('occurred_at',limit)
-     .order('occurred_at',{ascending:false}).limit(500),
-    supabase.from('facts_bank_transactions').select('id',{count:'exact',head:true})
-     .eq('owner_id',userId).eq('tx_status','PENDING')
-     .gte('occurred_at',month+'-01').lt('occurred_at',limit),
-   ]);
-   if(tx.error)throw tx.error;
-   setRecords((tx.data??[]) as FinancialBankRow[]);
-   setTotalRows(tx.count??0);
-   setPendingCount(pending.error?null:(pending.count??0));
-  }catch{setError('Não foi possível carregar as movimentações deste mês.');}
-  finally{setLoading(false);}
+   const pendingQuery=supabase.from('facts_bank_transactions').select('id',{count:'exact',head:true})
+     .eq('owner_id',userId).eq('tx_status','PENDING');
+   if(month&&limit)pendingQuery.gte('occurred_at',month+'-01').lt('occurred_at',limit);
+   const pending=await pendingQuery.abortSignal(signal);
+   const rows:FinancialBankRow[]=[];
+   let expected:number|null=null;
+   do{
+    const query=supabase.from('facts_bank_transactions')
+     .select('id,occurred_at,amount_cents,direction,tx_status,institution,description,category,operation_type,foreign_charge',{count:'exact'})
+     .eq('owner_id',userId).eq('tx_status','POSTED').lte('occurred_at',through);
+    if(month&&limit)query.gte('occurred_at',month+'-01').lt('occurred_at',limit);
+    const tx=await query.order('occurred_at',{ascending:false}).order('id',{ascending:false})
+     .range(rows.length,rows.length+499).abortSignal(signal);
+    if(tx.error)throw tx.error;
+    if(tx.count===null||(expected!==null&&expected!==tx.count))throw Error('BANK_COUNT_CHANGED');
+    expected=tx.count;
+    const batch=(tx.data??[]) as FinancialBankRow[];
+    if(!batch.length&&rows.length<expected)throw Error('BANK_INCOMPLETE');
+    rows.push(...batch);
+   }while(rows.length<expected);
+   if(rows.length!==expected||new Set(rows.map(row=>row.id)).size!==rows.length)throw Error('BANK_INCOMPLETE');
+   if(!signal.aborted){setRecords(rows);setPendingCount(pending.error?null:(pending.count??0));}
+  }catch{if(!signal.aborted)setError('Não foi possível carregar todas as movimentações do período. Tente atualizar.');}
+  finally{if(!signal.aborted)setLoading(false);}
  },[month,userId]);
 
- useEffect(()=>{void load();},[load,refreshId]);
+ useEffect(()=>{const controller=new AbortController();void load(controller.signal);return()=>controller.abort();},[load,refreshId]);
  useEffect(()=>{
   let active=true;
   setCards(null);
@@ -96,18 +104,19 @@ export function FinancialDashboard({month,onMonthChange,userId,onNavigate}:{
   return()=>{active=false;};
  },[refreshId]);
 
- const summary=useMemo(()=>summarizeFinancialDashboard(records,month),[records,month]);
+ const summary=useMemo(()=>summarizeFinancialDashboard(records,month,today()),[records,month]);
  const selected=cards?.[Math.min(cardIndex,(cards?.length??1)-1)]??null;
  const homeLines=summary.housing;
- const currentMonth=new Date(month+'-01T12:00:00Z');
- const caption=new Intl.DateTimeFormat('pt-BR',{month:'long',timeZone:'UTC'}).format(currentMonth);
+ const caption=month?new Intl.DateTimeFormat('pt-BR',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(month+'-01T12:00:00Z')):'Todo o histórico';
+ const available=!loading&&!error;
  const formatDate=(value:string)=>new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'short',timeZone:'UTC'}).format(new Date(value+'T12:00:00Z'));
  const formatBillingDate=(value:string)=>new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'UTC'}).format(new Date(value+'T12:00:00Z'));
 
  return <div className="space-y-3 pb-6">
   <header className={surface+' flex flex-wrap items-center justify-between gap-2 px-4 py-3'}>
-   <div className="flex items-center gap-3">
+   <div className="flex flex-wrap items-center gap-2">
     <MonthPicker value={month} onChange={onMonthChange} label="Mês da visão geral"/>
+    <Button variant={!month?'default':'outline'} size="sm" aria-label="Todo o histórico" aria-pressed={!month} onClick={()=>onMonthChange('')}>Total</Button>
     <span className="hidden text-xs text-muted-foreground md:block">Seu panorama financeiro</span>
    </div>
    <Button variant="outline" size="sm" className="gap-2" disabled={loading} onClick={()=>setRefreshId(i=>i+1)}>
@@ -115,7 +124,6 @@ export function FinancialDashboard({month,onMonthChange,userId,onNavigate}:{
    </Button>
   </header>
   {error&&<p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
-  {totalRows>records.length&&<p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">Extrato parcial: existem mais movimentações do que as exibidas nesta consulta.</p>}
   <div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3">
    <section className={surface+' flex min-h-[190px] flex-col gap-4 p-4 lg:col-span-2'}>
     <div className="flex items-start justify-between gap-3">
@@ -126,11 +134,22 @@ export function FinancialDashboard({month,onMonthChange,userId,onNavigate}:{
     </div>
     <div className="h-2 rounded-full bg-muted"/>
     <div className="grid grid-cols-2 gap-3 border-t border-border/50 pt-3 text-xs sm:grid-cols-4">
-     <div><p className={label}>Entradas registradas</p><strong>{loading?'Carregando…':money(summary.incomingCents)}</strong></div>
-     <div><p className={label}>Saídas registradas</p><strong>{loading?'Carregando…':money(summary.outgoingCents)}</strong></div>
+     <div><p className={label}>Entradas externas</p><strong data-testid="bank-incoming">{loading?'Carregando…':available?money(summary.incomingCents):'Indisponível'}</strong></div>
+     <div><p className={label}>Saídas externas</p><strong data-testid="bank-outgoing">{loading?'Carregando…':available?money(summary.outgoingCents):'Indisponível'}</strong></div>
      <div><p className={label}>Contas futuras</p><strong>Não confirmadas</strong></div>
      <div><p className={label}>Saldo projetado</p><strong>Indisponível</strong></div>
     </div>
+    <p className={label}>Fluxo externo identificado, não renda ou despesa líquida. Reservas, transferências próprias, liquidação de faturas e aplicações ficam separados.</p>
+    {available&&<details className="rounded-lg border border-border/60 p-3 text-xs">
+     <summary className="cursor-pointer font-medium">Movimentações brutas e ajustes</summary>
+     <div className="mt-3 grid grid-cols-3 gap-2 tabular-nums">
+      <span/><strong>Entradas</strong><strong>Saídas</strong>
+      <span>Total bruto</span><strong>{money(summary.rawIncomingCents)}</strong><strong>{money(summary.rawOutgoingCents)}</strong>
+      <span>Contas próprias / reservas</span><span>{money(summary.excluded.internal.incoming)}</span><span>{money(summary.excluded.internal.outgoing)}</span>
+      <span>Faturas</span><span>{money(summary.excluded.cardSettlement.incoming)}</span><span>{money(summary.excluded.cardSettlement.outgoing)}</span>
+      <span>Aplicações</span><span>{money(summary.excluded.investment.incoming)}</span><span>{money(summary.excluded.investment.outgoing)}</span>
+     </div>
+    </details>}
    </section>
 
    <section className={surface+' flex min-h-[190px] flex-col gap-3 p-4'}>
@@ -138,7 +157,7 @@ export function FinancialDashboard({month,onMonthChange,userId,onNavigate}:{
     <p className="text-lg font-bold">Aguardando confirmação</p>
     <div className="rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">Nenhum vencimento confirmado para exibir.</div>
     <p className={label+' border-t border-border/50 pt-3'}>
-     {pendingCount===null?'Consultando agendamentos…':pendingCount===0?'Nenhum lançamento bancário pendente neste mês.':
+     {pendingCount===null?'Consultando agendamentos…':pendingCount===0?'Nenhum lançamento bancário pendente no período.':
       String(pendingCount)+' lançamento(s) pendente(s) no banco. Ainda não são contas confirmadas.'}
     </p>
    </section>
@@ -200,7 +219,7 @@ export function FinancialDashboard({month,onMonthChange,userId,onNavigate}:{
    </section>
 
    <section className={surface+' flex items-center justify-between gap-3 p-4'}>
-    <div><h2 className={heading}>Projeção do mês</h2><p className="mt-2 text-lg font-semibold">Aguardando dados</p><p className={label}>Saldos e compromissos verificados.</p></div>
+    <div><h2 className={heading}>Projeção financeira</h2><p className="mt-2 text-lg font-semibold">Aguardando dados</p><p className={label}>Saldos e compromissos verificados.</p></div>
     <Illustration kind="wallet"/>
    </section>
    <section className={surface+' flex items-center justify-between gap-3 p-4 xl:col-span-2'}>
@@ -209,6 +228,11 @@ export function FinancialDashboard({month,onMonthChange,userId,onNavigate}:{
    </section>
   </div>
 
+  {!month&&available&&summary.monthly.length>0&&<section className={surface+' space-y-3 p-4'}>
+   <h2 className={heading}>Fluxo externo por mês</h2>
+   <div className="grid grid-cols-3 gap-2 text-xs"><span/><strong>Entradas</strong><strong>Saídas</strong></div>
+   {summary.monthly.map(row=><div key={row.month} className="grid grid-cols-3 gap-2 border-t border-border/50 pt-2 text-xs tabular-nums"><span>{new Intl.DateTimeFormat('pt-BR',{month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(row.month+'-01T12:00:00Z'))}</span><strong>{money(row.incomingCents)}</strong><strong>{money(row.outgoingCents)}</strong></div>)}
+  </section>}
   <section className={surface+' space-y-3 p-4'}>
    <div className="flex items-center justify-between gap-2"><h2 className={heading}>Últimas movimentações — {caption}</h2>
     {onNavigate&&<Button variant="ghost" size="sm" onClick={()=>onNavigate('bank')}>Ver extrato</Button>}
@@ -221,12 +245,12 @@ export function FinancialDashboard({month,onMonthChange,userId,onNavigate}:{
         {row.direction==='incoming'?<ArrowDownLeft className="size-4"/>:<ArrowUpRight className="size-4"/>}
        </span>
        <div className="min-w-0"><p className="truncate font-medium">{row.description?.trim()||row.category||'Movimentação bancária'}</p>
-        <p className={label}>{formatDate(row.occurred_at)} · {row.institution||'Banco não informado'}</p></div>
+        <p className={label}>{formatDate(row.occurred_at)} · {row.institution||'Banco não informado'}{bankMovementKind(row)!=='external'?' · Movimento separado':''}</p></div>
       </div>
       <strong className="shrink-0 tabular-nums">{row.direction==='incoming'?'+':'−'} {money(row.amount_cents)}</strong>
      </div>)}
     </div>}
-   <p className={label}>Movimentações bancárias ainda sujeitas à conciliação de transferências e pagamentos de cartão.</p>
+   <p className={label}>Extrato bruto dos lançamentos realizados em reais; registros futuros e pendentes não entram nos totais.</p>
   </section>
  </div>;
 }
